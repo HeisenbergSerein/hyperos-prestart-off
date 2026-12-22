@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>HyperOS 关闭预加载 - 脱敏日志</title>
+  <style>
+    :root{--bg:#f5f7fa;--card:#fff;--text:#1a1d24;--muted:#5c6473;--border:#dfe4ec;--primary:#2563eb;--code:#f0f3f8}
+    @media (prefers-color-scheme:dark){:root{--bg:#0f131a;--card:#181e29;--text:#e5e9f0;--muted:#9aa4b5;--border:#2a3342;--primary:#3b82f6;--code:#11161f}}
+    *{box-sizing:border-box}
+    body{margin:0;padding:16px;font-family:-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+    .container{max-width:720px;margin:0 auto}
+    .card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px;margin-bottom:14px}
+    h1{margin:0 0 6px;font-size:18px}
+    .subtitle,.note{font-size:13px;color:var(--muted)}
+    .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+    button{width:100%;border:none;border-radius:10px;padding:11px 16px;font-size:14px;font-weight:600;cursor:pointer}
+    button:disabled{opacity:.6}
+    .btn-primary{background:var(--primary);color:#fff}
+    .btn-secondary{background:var(--code);color:var(--text);border:1px solid var(--border)}
+    .hidden{display:none}
+    .status{margin-top:14px;padding:10px 12px;border-radius:10px;font-size:13px;border:1px solid var(--border);background:var(--code)}
+    .status.ok{border-color:#34d399}.status.warn{border-color:#fbbf24}.status.err{border-color:#f87171}
+    .log-header{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--muted);margin-bottom:8px}
+    pre{margin:0;padding:12px;background:var(--code);border-radius:10px;font-size:12px;white-space:pre-wrap;word-break:break-all;-webkit-user-select:text;user-select:text}
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>HyperOS 关闭预加载（零常驻安全版 v1.2）</h1>
+      <p class="subtitle">只读诊断页面：仅展示脱敏状态并复制脱敏日志，不提供写入或还原按钮以防误触；如需补写或还原请在终端运行 action.sh。</p>
+
+      <div class="actions">
+        <button id="copyBtn" type="button" class="btn-primary">获取并复制脱敏日志</button>
+        <button id="retryCopyBtn" type="button" class="btn-secondary hidden">仅重试复制上方已显示日志</button>
+      </div>
+
+      <div id="statusBox" class="status info">点击按钮后读取并复制当前脱敏日志。</div>
+    </div>
+
+    <div class="card">
+      <div class="log-header">
+        <span>脱敏日志全文（支持长按手动选中复制）</span>
+        <span id="execMeta">未读取</span>
+      </div>
+      <pre id="logOutput">尚未读取。点上方按钮获取。</pre>
+      <p class="note">脱敏日志不含序列号、IMEI、包名名单或备份原值，可放心分享排障。</p>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      var ACTION_CMD = 'sh /data/adb/modules/hyperos_prestart_off/action.sh logtext';
+      var EXEC_TIMEOUT_MS = 15000;
+
+      var copyBtn = document.getElementById('copyBtn');
+      var retryCopyBtn = document.getElementById('retryCopyBtn');
+      var statusBox = document.getElementById('statusBox');
+      var execMeta = document.getElementById('execMeta');
+      var logOutput = document.getElementById('logOutput');
+
+      var latestLogText = '';
+
+      function setStatus(kind, msg) {
+        statusBox.className = 'status ' + kind;
+        statusBox.textContent = msg;
+      }
+
+      function normalizeExecResult(res) {
+        if (typeof res === 'string') {
+          return { ok: true, errno: 0, stdout: res, stderr: '' };
+        }
+        if (res && typeof res === 'object') {
+          var rawCode = res.errno !== undefined ? res.errno : (res.code !== undefined ? res.code : 0);
+          var code = Number(rawCode);
+          var stdout = typeof res.stdout === 'string' ? res.stdout : (res.stdout == null ? '' : String(res.stdout));
+          var stderr = typeof res.stderr === 'string' ? res.stderr : (res.stderr == null ? '' : String(res.stderr));
+          return {
+            ok: !Number.isNaN(code) && code === 0,
+            errno: Number.isNaN(code) ? -1 : code,
+            stdout: stdout,
+            stderr: stderr
+          };
+        }
+        return { ok: false, errno: -1, stdout: '', stderr: '未知的 ksu.exec 返回类型' };
+      }
+
+      function runKsuExec(cmd) {
+        return new Promise(function (resolve, reject) {
+          if (!window.ksu || typeof window.ksu.exec !== 'function') {
+            reject(new Error('未检测到 ksu.exec 接口（请在 KernelSU / APatch 模块 WebUI 中打开；Magisk 无 WebUI 请使用 action.sh）'));
+            return;
+          }
+
+          var settled = false;
+          var cbName = '__hyperosLogExecCb_' + Date.now() + '_' + Math.floor(Math.random() * 1000000);
+
+          function cleanup() {
+            clearTimeout(timer);
+            try {
+              delete window[cbName];
+            } catch (e) {
+              window[cbName] = undefined;
+            }
+          }
+
+          function finish(res) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(res);
+          }
+
+          function fail(err) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+
+          var timer = setTimeout(function () {
+            fail(new Error('执行超时（超过 15 秒未返回）'));
+          }, EXEC_TIMEOUT_MS);
+
+          window[cbName] = function (errno, stdout, stderr) {
+            finish(normalizeExecResult({ errno: errno, stdout: stdout, stderr: stderr }));
+          };
+
+          var ret;
+          try {
+            ret = window.ksu.exec(cmd, '{}', cbName);
+          } catch (err3) {
+            try {
+              ret = window.ksu.exec(cmd);
+            } catch (err1) {
+              fail(err3 || err1);
+              return;
+            }
+          }
+
+          if (ret && typeof ret.then === 'function') {
+            ret.then(
+              function (val) {
+                if (settled) return;
+                if (val === undefined || val === null) {
+                  return;
+                }
+                finish(normalizeExecResult(val));
+              },
+              function (err) {
+                fail(err || new Error('ksu.exec Promise 执行失败'));
+              }
+            );
+          } else if (typeof ret === 'string' || (ret && typeof ret === 'object')) {
+            finish(normalizeExecResult(ret));
+          }
+        });
+      }
+
+      function fallbackExecCopy(text) {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '0';
+        ta.style.left = '0';
+        ta.style.width = '2em';
+        ta.style.height = '2em';
+        ta.style.padding = '0';
+        ta.style.border = 'none';
+        ta.style.outline = 'none';
+        ta.style.boxShadow = 'none';
+        ta.style.background = 'transparent';
+        ta.style.opacity = '0';
+        ta.style.fontSize = '16px';
+        document.body.appendChild(ta);
+
+        var ok = false;
+        try {
+          ta.focus();
+          ta.select();
+          ta.setSelectionRange(0, text.length);
+          ok = document.execCommand('copy') === true;
+        } catch (e) {
+          ok = false;
+        } finally {
+          if (ta.parentNode) {
+            ta.parentNode.removeChild(ta);
+          }
+        }
+        return ok;
+      }
+
+      function copyText(text) {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          try {
+            return navigator.clipboard.writeText(text).then(
+            function () {
+              return { ok: true, method: 'clipboard' };
+            },
+            function (err) {
+              var errMsg = err && err.message ? err.message : String(err);
+              if (fallbackExecCopy(text)) {
+                return { ok: true, method: 'execCommand' };
+              }
+              return {
+                ok: false,
+                reason: 'Clipboard API 失败（' + errMsg + '），降级 textarea+execCommand 也失败'
+              };
+            }
+            );
+          } catch (err) {
+            if (fallbackExecCopy(text)) return Promise.resolve({ ok: true, method: 'execCommand' });
+            return Promise.resolve({ ok: false, reason: 'Clipboard API 同步抛错且降级复制失败' });
+          }
+        }
+
+        if (fallbackExecCopy(text)) {
+          return Promise.resolve({ ok: true, method: 'execCommand' });
+        }
+        return Promise.resolve({
+          ok: false,
+          reason: 'navigator.clipboard 不可用，且降级 textarea+execCommand 复制失败'
+        });
+      }
+
+      function handleCopyResult(res) {
+        if (res.ok) {
+          retryCopyBtn.classList.add('hidden');
+          if (res.method === 'clipboard') {
+            setStatus('ok', '脱敏日志已显示并复制到剪贴板（Clipboard API），可直接粘贴发送。');
+          } else {
+            setStatus('ok', '脱敏日志已显示并复制到剪贴板（降级 execCommand），可直接粘贴发送。');
+          }
+        } else {
+          retryCopyBtn.classList.remove('hidden');
+          setStatus(
+            'warn',
+            '自动复制失败（' + res.reason + '）。请长按下方日志文本全选并手动复制，或点击“仅重试复制上方已显示日志”。'
+          );
+        }
+      }
+
+      function fetchLog() {
+        copyBtn.disabled = true;
+        execMeta.textContent = '正在执行...';
+        setStatus('info', '正在获取最新脱敏日志并准备复制...');
+
+        return runKsuExec(ACTION_CMD)
+          .then(function (res) {
+            var text = (res.stdout || '').replace(/\r\n/g, '\n').replace(/\n+$/, '');
+
+            if (!res.ok) {
+              execMeta.textContent = '退出码 ' + res.errno;
+              setStatus('err', '获取日志命令返回错误（errno=' + res.errno + '），未显示未脱敏的错误输出。');
+              return;
+            }
+            if (text) {
+              latestLogText = text;
+              logOutput.textContent = text;
+            }
+
+            if (!text) {
+              execMeta.textContent = '输出为空';
+              setStatus('err', '获取脱敏日志失败：action.sh logtext 输出为空。');
+              return;
+            }
+
+            execMeta.textContent = '已读取 (' + text.length + ' 字符)';
+
+            return copyText(text).then(function (copyRes) {
+              handleCopyResult(copyRes);
+            });
+          })
+          .catch(function (err) {
+            execMeta.textContent = '调用失败';
+            setStatus('err', '读取日志失败：' + (err && err.message ? err.message : String(err)));
+          })
+          .then(function () {
+            copyBtn.disabled = false;
+          });
+      }
+
+      copyBtn.addEventListener('click', function () {
+        fetchLog();
+      });
+
+      retryCopyBtn.addEventListener('click', function () {
+        if (!latestLogText) {
+          setStatus('warn', '当前没有可复制的日志文本，请先点击“获取并复制脱敏日志”。');
+          return;
+        }
+        copyText(latestLogText).then(handleCopyResult);
+      });
+
+    })();
+  </script>
+</body>
+</html>
