@@ -1,0 +1,16 @@
+#!/sbin/sh
+# Magisk Module Installer
+# Manager 安装时由 Magisk 调用；实际操作放在 customize.sh 中。
+OUTFD=$2
+ZIPFILE=$3
+ASH_STANDALONE=1
+umask 022
+
+if [ ! -f /data/adb/magisk/util_functions.sh ]; then
+  echo "! 找不到 Magisk 安装函数；请确认 Magisk 已安装。"
+  exit 1
+fi
+
+. /data/adb/magisk/util_functions.sh
+install_module
+exit 0
