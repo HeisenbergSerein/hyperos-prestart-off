@@ -1,4 +1,4 @@
-# HyperOS 关闭预加载（零常驻 v1.6）
+# HyperOS 关闭预加载（零常驻 v1.7）
 
 作者：HeisenbergSerein | 酷安@郝酷。目标基线：Xiaomi HyperOS 4.0.100.1 / Android 17（SDK 37）；极致省电优先于启动速度。不同 ROM 的键语义可能不同，见诚实声明。
 
