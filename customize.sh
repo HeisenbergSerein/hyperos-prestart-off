@@ -20,7 +20,7 @@ item_target() {
     prop:*) TARGET=false ;;
     system:touch_prestart_opt_config) TARGET=$TOUCH_JSON ;;
     global:settings_preload_feature) TARGET=0 ;;
-    global:preload_video_apps_white_list_pkg_name) TARGET="" ;;
+    global:preload_video_apps_white_list_pkg_name) TARGET=org.mitnc.sentinel ;;
     *) return 1 ;;
   esac
 }

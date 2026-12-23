@@ -20,7 +20,7 @@ item_target() {
     prop:*) TARGET=false ;;
     system:touch_prestart_opt_config) TARGET=$TOUCH_JSON ;;
     global:settings_preload_feature) TARGET=0 ;;
-    global:preload_video_apps_white_list_pkg_name) TARGET="" ;;
+    global:preload_video_apps_white_list_pkg_name) TARGET=org.mitnc.sentinel ;;
     *) return 1 ;;
   esac
 }
@@ -182,6 +182,10 @@ setting_desc() {
           0|1) printf '%s' "$SET_VALUE" ;;
           *) printf '其他(长度%s)' "${#SET_VALUE}" ;;
         esac ;;
+      preload_video_apps_white_list_pkg_name)
+        if [ "$SET_VALUE" = "org.mitnc.sentinel" ]; then printf '等于哨兵值'
+        elif [ -z "$SET_VALUE" ]; then printf '空'
+        else printf '其他值(长度%s)' "${#SET_VALUE}"; fi ;;
       *) if [ -z "$SET_VALUE" ]; then printf '空'
         else printf '其他值(长度%s)' "${#SET_VALUE}"; fi ;;
     esac

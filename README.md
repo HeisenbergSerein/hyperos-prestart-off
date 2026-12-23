@@ -1,4 +1,4 @@
-# HyperOS 关闭预加载（零常驻安全版 v1.3）
+# HyperOS 关闭预加载（零常驻安全版 v1.4）
 
 作者：HeisenbergSerein | 酷安@郝酷。目标基线：Xiaomi HyperOS 4.0.100.1 / Android 17（SDK 37）；极致省电优先于启动速度。不同 ROM 的键语义可能不同，见诚实声明。
 
@@ -58,8 +58,8 @@ su -c 'sh /data/adb/modules/hyperos_prestart_off/action.sh restore'
 
 8. `settings_preload_feature` → `0`
    - 实机 `settings list global` 可能显示为带 per-user 前缀的 `0#settings_preload_feature=1`。本模块在 `lookup` 时兼容有/无 `0#` 前缀（优先精确匹配裸键名，其次匹配 `0#`），而在 `settings put` / `settings delete` 时统一使用裸键名 `settings_preload_feature`。
-9. `preload_video_apps_white_list_pkg_name` → **写空值 `""`**
-   - **选择写空值而非删除的理由**：若直接 `settings delete`，系统读取 `Settings.Global.getString(...)` 得到 `null` 时往往会回退到代码内置默认白名单或重新初始化；写入空值 `""` 可明确覆盖为空名单，同时原值（或 `NOT_EXIST` 状态）会完整备份，运行 `restore` 时可精确还原。
+9. `preload_video_apps_white_list_pkg_name` → **写哨兵值 `org.mitnc.sentinel`**
+   - **哨兵占位理由**：空串会被 com.android.phone 主进程回写抖音包名（真机实证）；写入语法像包名但未安装的 `org.mitnc.sentinel` 后重启守住（dumpsys pkg:root、default 仍抖音），消费者忽略不存在的包名。原值完整备份，restore 精确还原。
 
 ### 明确不动的项目
 
@@ -86,7 +86,7 @@ su -c 'sh /data/adb/modules/hyperos_prestart_off/action.sh restore'
 | `persist.sys.art_startup_class_preload.enable` | `false` | ART 启动类代码预加载开关。**风险**：关闭后部分应用**冷启动可能变慢**，且应用安装/更新后的**首次启动编译或类加载耗时可能增加**。 |
 | `system / touch_prestart_opt_config` | 禁用 JSON | 触屏按下预启动配置；开启云控时会被系统回写（实证 5 分钟内改回），且 `featureDisable` 运行时语义未在代码级实证。 |
 | `global / settings_preload_feature` | `0` | **语义未真机实证**（仅观察到实机存在 `0#settings_preload_feature=1`）；写 `0` 关闭后影响边界尚待观察。 |
-| `global / preload_video_apps_white_list_pkg_name` | `""` | **语义未真机实证**；推测为视频类应用预加载白名单，写空值清空后若个别 ROM `SettingsProvider` 拒绝空串写入，读回校验会直接拦停并回滚。 |
+| `global / preload_video_apps_white_list_pkg_name` | `org.mitnc.sentinel` | 视频预加载白名单哨兵占位；真机实证重启守住，空串会被回写抖音。 |
 
 ### 省电净效应（不夸大）
 
@@ -153,7 +153,7 @@ su -c 'sh /data/adb/modules/hyperos_prestart_off/action.sh logtext'
 - 6 个 `persist.*` 属性：只报 `true` / `false` / `空` / `不存在` / `不存在或空(无resetprop)` / `其他值(长度N)` / `不可读`
 - `touch_prestart_opt_config`：只报 `等于目标JSON` / `不存在` / `空` / `其他值(长度N)` / `不可读`
 - `settings_preload_feature`：只报 `0` / `1` / `不存在` / `其他(长度N)` / `不可读`
-- `preload_video_apps_white_list_pkg_name`：只报 `空` / `不存在` / `其他值(长度N)` / `不可读`
+- `preload_video_apps_white_list_pkg_name`：只报 `等于哨兵值` / `空` / `不存在` / `其他值(长度N)` / `不可读`
 
 ### 4. 云控改回后补写：`apply`
 
@@ -188,8 +188,8 @@ su -c 'sh /data/adb/modules/hyperos_prestart_off/action.sh status'
 
 - **目标值真机实证边界**：
   - `touch_prestart_opt_config` 的 `featureDisable` 等字段语义未在目标系统完成源码/字节码级或真实拦截行为实证；云控开启后真机实证在 5 分钟内会改回该键。
-  - `persist.sys.preload.enable`、`persist.sys.performance.appLaunchPreload.enable`、`settings_preload_feature`（写 `0`）、`preload_video_apps_white_list_pkg_name`（写空值 `""`）的具体运行时语义均未真机实证。
-  - 在未知 ROM 若恰好存在同名异义开关，或 `SettingsProvider` 拒绝写入空串 `""`，写后读回校验将按真实结果拦停并回滚，不保证在所有系统版本上一定产生关闭预加载效果。
+  - `persist.sys.preload.enable`、`persist.sys.performance.appLaunchPreload.enable`、`settings_preload_feature`（写 `0`）、`preload_video_apps_white_list_pkg_name`（写哨兵 `org.mitnc.sentinel`）的具体运行时语义均未真机实证。
+  - 在未知 ROM 若恰好存在同名异义开关，或 `SettingsProvider` 拒绝写入，写后读回校验将按真实结果拦停并回滚，不保证在所有系统版本上一定产生关闭预加载效果。
 - **环境边界**：WebUI 在真实 KernelSU / APatch 客户端 WebView 中的交互与剪贴板行为受限于真机系统 WebView 版本与用户手势时效策略，需在目标设备管理器中实测确认。
 
 ---
@@ -210,7 +210,7 @@ settings list global | grep -E '^(0#)?(settings_preload_feature|preload_video_ap
 ```
 
 安装并**重启一次**后，再次运行上述命令或 `action.sh status`：
-1. 确认 6 个属性均为 `false`，`settings_preload_feature` 为 `0`，`preload_video_apps_white_list_pkg_name` 为空，`touch_prestart_opt_config` 为目标 JSON。
+1. 确认 6 个属性均为 `false`，`settings_preload_feature` 为 `0`，`preload_video_apps_white_list_pkg_name` 为 `org.mitnc.sentinel`，`touch_prestart_opt_config` 为目标 JSON。
 2. 观察 5 分钟以上及联网触发云控后复查：`touch_prestart_opt_config` 若被云控改回属真机已知现象，6 个属性通常保持持久化；需要时可用 `action.sh apply` 补写。
 3. 观察常用应用冷启动速度、首次启动耗时与后台内存变化。
 4. **待机掉电验收（省电口径）**：电量 60–85% 起测、整夜静置（同 Wi-Fi/信号条件、关掉当晚的自动更新与备份），记录睡前/醒后电量与 `charge_counter`（`/sys/class/power_supply/battery/charge_counter`，两次差值除以小时数得 mAh/h），并看 Deep Sleep 占比。与关之前同条件整夜对比才算数；单晚数据受信号与同步波动影响，不要夸大。
@@ -224,3 +224,5 @@ settings list global | grep -E '^(0#)?(settings_preload_feature|preload_video_ap
 
 
 v1.3：安装/apply 时 pm disable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider（touch 回写源头，真机实证重启守住，电量/性能无异常）；restore/卸载 pm enable 恢复。修日志属性误报（resetprop -P 读不到 setprop 写的 persist 属性时回退 getprop）；修 apply/安装回滚误删已达标项（只回滚本次实际改动的项）。视频白名单 preload_video_apps_white_list_pkg_name 由 com.android.phone 主进程回写，无可单独禁用的组件（云备份服务/运营商接收器实测均非源头），未堵，如实标注；不碰通话录音。
+
+v1.4：视频白名单 preload_video_apps_white_list_pkg_name 目标值改哨兵占位 org.mitnc.sentinel（真机实证：写入后重启守住，dumpsys pkg:root、default 仍抖音；空串会被 com.android.phone 回写抖音，哨兵语法像包名且未安装，消费者忽略不存在包名）。install/apply 写入哨兵，restore/uninstall 还原备份原值，log 显示等于哨兵值。不碰通话录音。
