@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# 卸载阶段运行（settings 不可用）：只用 resetprop 还原 6 属性并打印结果（不自动生成文件），3 个 settings 键留手动恢复命令，保留备份不删。
+# 卸载阶段运行：还原 6 属性；settings 可用则自动还原 3 键，不可用打印手动命令；保留备份不删。
 BASE_DIR=/data/adb/hyperos_prestart_off
 BACKUP_DIR=$BASE_DIR/backup
 ALL_SPECS="prop:persist.sys.prestart.proc
@@ -40,8 +40,20 @@ load_backup() {
 }
 
 capture_prop() {
-  PROP_STATE=NOT_EXIST; PROP_VALUE=
-  if PROP_VALUE=$("$RESETPROP_BIN" "$PERSIST_FLAG" "$1" 2>/dev/null); then PROP_STATE=VALUE; else PROP_VALUE=; fi
+  PROP_STATE=FAIL; PROP_VALUE=
+  [ -n "$PERSIST_FLAG" ] || return 1
+  if PROP_VALUE=$("$RESETPROP_BIN" "$PERSIST_FLAG" "$1" 2>/dev/null); then PROP_STATE=VALUE; return 0; fi
+  PROP_VALUE=$(getprop "$1" 2>/dev/null) || { PROP_VALUE=; return 1; }
+  if [ -n "$PROP_VALUE" ]; then PROP_STATE=VALUE; else PROP_STATE=NOT_EXIST; PROP_VALUE=; fi
+}
+settings_ok() { command -v settings >/dev/null 2>&1 && settings get global settings_preload_feature >/dev/null 2>&1; }
+restore_setting() { # ns key ; BK_* loaded
+  if [ "$BK_STATE" = "NOT_EXIST" ]; then
+    settings delete "$1" "$2" >/dev/null 2>&1 || return 1
+    [ "$(settings get "$1" "$2" 2>/dev/null)" = "null" ]
+  else
+    settings put "$1" "$2" "$BK_VALUE" >/dev/null 2>&1 && [ "$(settings get "$1" "$2" 2>/dev/null)" = "$BK_VALUE" ]
+  fi
 }
 
 for _spec in $ALL_SPECS; do
@@ -60,12 +72,14 @@ for _spec in $ALL_SPECS; do
       log "已还原并校验：$_k"
     else log "失败：还原或校验 $_k 失败。"; fi
   else
-    if load_backup "$_k"; then
+    if load_backup "$_k" && settings_ok && restore_setting "$_ns" "$_k"; then
+      log "已还原并校验：$_k ($_ns)"
+    elif load_backup "$_k"; then
       if [ "$BK_STATE" = "NOT_EXIST" ]; then
-        log "$_k ($_ns) 无法在卸载阶段还原（备份状态: NOT_EXIST）。开机后请手动执行："
+        log "$_k ($_ns) 卸载阶段自动还原失败（备份状态: NOT_EXIST）。开机后请手动执行："
         log "  settings delete $_ns $_k"
       else
-        log "$_k ($_ns) 无法在卸载阶段还原（备份状态: VALUE，原值在 $BACKUP_DIR/$_k 第 2 行起）。开机后请手动执行："
+        log "$_k ($_ns) 卸载阶段自动还原失败（备份状态: VALUE，原值在 $BACKUP_DIR/$_k 第 2 行起）。开机后请手动执行："
         if _sq=$(printf '%s__E__' "$BK_VALUE" | sed "s/'/'\\\\''/g" 2>/dev/null); then _sq=${_sq%__E__}; else _sq=$BK_VALUE; fi
         log "  settings put $_ns $_k '$_sq'"
       fi
@@ -75,6 +89,10 @@ for _spec in $ALL_SPECS; do
   fi
 done
 
-pm enable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider >/dev/null 2>&1 && log "已恢复 PowerKeeper 配置提供器。" || log "警告：恢复 PowerKeeper 配置提供器失败，开机后请手动 pm enable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider。"
+if load_backup provider_state && [ "$BK_VALUE" = "DISABLED" ]; then
+  pm disable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider >/dev/null 2>&1 && log "已按备份保持 PowerKeeper 提供器禁用。" || log "警告：按备份禁用 provider 失败。"
+else
+  pm enable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider >/dev/null 2>&1 && log "已恢复 PowerKeeper 配置提供器。" || log "警告：恢复 PowerKeeper 配置提供器失败，开机后请手动 pm enable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider。"
+fi
 log "已保留备份目录 $BACKUP_DIR，未删除。"
 log "提醒：正确卸载流程是卸载前先运行 sh /data/adb/modules/hyperos_prestart_off/action.sh restore。"

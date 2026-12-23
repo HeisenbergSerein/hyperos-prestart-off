@@ -1,142 +1,14 @@
 #!/system/bin/sh
-# 手动运维入口：默认/log 打印脱敏日志并提示 WebUI 复制，logtext 仅输出脱敏日志全文，apply 补写，restore 完整还原，status 只读查看。
-BASE_DIR=/data/adb/hyperos_prestart_off
-BACKUP_DIR=$BASE_DIR/backup
-TOUCH_JSON='{"featureDisable":false,"bgExceptionInterceptDisable":false,"touchDownPreStartBlackList":["disable_all_package"]}'
-ALL_SPECS="prop:persist.sys.prestart.proc
-prop:persist.sys.preload.enable
-prop:persist.sys.performance.appLaunchPreload.enable
-prop:persist.sys.precache.enable
-prop:persist.sys.app_dexfile_preload.enable
-prop:persist.sys.art_startup_class_preload.enable
-system:touch_prestart_opt_config
-global:settings_preload_feature
-global:preload_video_apps_white_list_pkg_name"
-
-say() { printf '%s\n' "$*"; }
-
-item_target() {
-  case "$1:$2" in
-    prop:*) TARGET=false ;;
-    system:touch_prestart_opt_config) TARGET=$TOUCH_JSON ;;
-    global:settings_preload_feature) TARGET=0 ;;
-    global:preload_video_apps_white_list_pkg_name) TARGET=org.mitnc.sentinel ;;
-    *) return 1 ;;
-  esac
-}
-
-probe_resetprop() {
-  _quiet=${1:-}
-  RESETPROP_BIN=$(command -v resetprop 2>/dev/null || true); PERSIST_FLAG=
-  [ -z "$RESETPROP_BIN" ] && [ -n "${MAGISKBIN:-}" ] && [ -x "${MAGISKBIN}/resetprop" ] && [ ! -d "${MAGISKBIN}/resetprop" ] && RESETPROP_BIN=${MAGISKBIN}/resetprop
-  if [ -z "$RESETPROP_BIN" ]; then
-    for _p in /data/adb/magisk/resetprop /data/adb/ksu/bin/resetprop /data/adb/ap/bin/resetprop; do
-      [ -x "$_p" ] && [ ! -d "$_p" ] && { RESETPROP_BIN=$_p; break; }
-    done
-  fi
-  # 必须能只读持久存储（-P）才写：混读/setprop 分不清空值与不存在，会备份错三态
-  if [ -n "$RESETPROP_BIN" ] && "$RESETPROP_BIN" -P >/dev/null 2>&1; then
-    PERSIST_FLAG=-P; return 0
-  fi
-  [ "$_quiet" = "quiet" ] || say "失败：resetprop 不可用或不支持 -P 持久属性读取，不降级 setprop，停手不写。"
-  return 1
-}
-
-refresh_settings_ns() {
-  _d=$(settings list "$1" 2>/dev/null) || return 1
-  case "$1" in
-    system) SETTINGS_DUMP_SYSTEM=$_d ;;
-    global) SETTINGS_DUMP_GLOBAL=$_d ;;
-    *) return 1 ;;
-  esac
-}
-
-refresh_settings() { refresh_settings_ns system && refresh_settings_ns global; }
-
+# 手动运维入口：默认/log 打印脱敏日志，logtext 仅日志全文，apply 补写，restore 还原，status 只读。
+_adir=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || dirname -- "$0")
+if [ -f "$_adir/common.sh" ]; then . "$_adir/common.sh"; else printf '%s\n' "失败：common.sh 缺失。"; exit 1; fi
 probe_settings_ro() {
   SETTINGS_OK_SYSTEM=0; SETTINGS_OK_GLOBAL=0
   command -v settings >/dev/null 2>&1 || return 0
-  refresh_settings_ns system && SETTINGS_OK_SYSTEM=1 || true
-  refresh_settings_ns global && SETTINGS_OK_GLOBAL=1 || true
+  settings get system touch_prestart_opt_config >/dev/null 2>&1 && SETTINGS_OK_SYSTEM=1
+  settings get global settings_preload_feature >/dev/null 2>&1 && SETTINGS_OK_GLOBAL=1
+  return 0
 }
-
-settings_lookup() {
-  SET_STATE=NOT_EXIST; SET_VALUE=
-  case "$1" in
-    system) _dump=${SETTINGS_DUMP_SYSTEM:-} ;;
-    global) _dump=${SETTINGS_DUMP_GLOBAL:-} ;;
-    *) return 1 ;;
-  esac
-  # 兼容 per-user 0# 前缀显示格式，优先精确匹配裸键名，其次匹配 0# 前缀
-  _m=$(printf '%s\n' "$_dump" | awk -v k="$2" '
-    index($0, k"=") == 1 { exact = substr($0, length(k) + 2); has_exact = 1; exit }
-    !has_pref && index($0, "0#"k"=") == 1 { pref = substr($0, length(k) + 4); has_pref = 1 }
-    END {
-      if (has_exact) printf "Y%s__E__", exact
-      else if (has_pref) printf "Y%s__E__", pref
-      else printf "N__E__"
-    }')
-  case "$_m" in Y*) _m=${_m#Y}; SET_STATE=VALUE; SET_VALUE=${_m%__E__} ;; N__E__) ;; *) return 1 ;; esac
-}
-
-capture_prop() {
-  PROP_STATE=NOT_EXIST; PROP_VALUE=
-  if [ -n "$PERSIST_FLAG" ]; then
-    if PROP_VALUE=$("$RESETPROP_BIN" "$PERSIST_FLAG" "$1" 2>/dev/null); then PROP_STATE=VALUE; return 0; fi
-    # setprop 写的 persist 属性可能不在 resetprop -P 持久存储视图内，getprop 有值即存在
-    PROP_VALUE=$(getprop "$1" 2>/dev/null || true)
-    [ -n "$PROP_VALUE" ] && PROP_STATE=VALUE || PROP_VALUE=
-  else return 1; fi
-}
-
-load_backup() {
-  BK_STATE=; BK_VALUE=; _f="$BACKUP_DIR/$1"
-  [ -f "$_f" ] && [ ! -L "$_f" ] || return 1
-  IFS= read -r BK_STATE < "$_f" || [ -n "$BK_STATE" ] || return 1
-  _r=$(tail -n +2 "$_f"; printf '__E__') || return 1; BK_VALUE=${_r%__E__}
-  case "$BK_STATE" in NOT_EXIST) [ -z "$BK_VALUE" ] ;; VALUE) return 0 ;; *) return 1 ;; esac
-}
-
-save_backup() {
-  _sb_f="$BACKUP_DIR/$1"; _sb_t="$BACKUP_DIR/.$1.$$"
-  if [ -e "$_sb_f" ] || [ -L "$_sb_f" ]; then load_backup "$1" && return 0; say "失败：已有备份格式无效：$_sb_f"; return 1; fi
-  printf '%s\n' "$2" > "$_sb_t" || { rm -f "$_sb_t"; return 1; }
-  if [ "$2" = "VALUE" ] && [ -n "${3:-}" ]; then printf '%s' "$3" >> "$_sb_t" || { rm -f "$_sb_t"; return 1; }; fi
-  chmod 600 "$_sb_t" 2>/dev/null || true; mv "$_sb_t" "$_sb_f" || { rm -f "$_sb_t"; return 1; }
-}
-
-set_prop_verified() {
-  if [ -n "$PERSIST_FLAG" ]; then
-    "$RESETPROP_BIN" -p "$1" "$2" >/dev/null 2>&1 && capture_prop "$1" && [ "$PROP_STATE" = "VALUE" ] && [ "$PROP_VALUE" = "$2" ]
-  else return 1; fi
-}
-
-put_setting_verified() {
-  settings put "$1" "$2" "$3" >/dev/null 2>&1 && refresh_settings_ns "$1" && settings_lookup "$1" "$2" && [ "$SET_STATE" = "VALUE" ] && [ "$SET_VALUE" = "$3" ]
-}
-
-restore_prop_bk() {
-  load_backup "$1" || return 1
-  if [ "$BK_STATE" = "NOT_EXIST" ]; then
-    [ -n "$PERSIST_FLAG" ] || return 1
-    capture_prop "$1"
-    if [ "$PROP_STATE" != "NOT_EXIST" ]; then
-      if ! "$RESETPROP_BIN" -p --delete "$1" >/dev/null 2>&1 || ! capture_prop "$1"; then PROP_STATE=FAIL; fi
-    fi
-    [ "$PROP_STATE" = "NOT_EXIST" ]
-  else set_prop_verified "$1" "$BK_VALUE"; fi
-}
-
-restore_setting_bk() {
-  load_backup "$2" || return 1
-  if [ "$BK_STATE" = "NOT_EXIST" ]; then
-    settings_lookup "$1" "$2" || return 1
-    [ "$SET_STATE" = "NOT_EXIST" ] && return 0
-    settings delete "$1" "$2" >/dev/null 2>&1 || true
-    refresh_settings_ns "$1" && settings_lookup "$1" "$2" && [ "$SET_STATE" = "NOT_EXIST" ]
-  else put_setting_verified "$1" "$2" "$BK_VALUE"; fi
-}
-
 prop_desc() {
   _mode=${2:-raw}; _val=
   if [ -n "$PERSIST_FLAG" ]; then
@@ -195,7 +67,7 @@ setting_desc() {
 require_health() {
   command -v getprop >/dev/null 2>&1 && [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] || { say "失败：sys.boot_completed 不为 1，停手不修改任何内容。"; return 1; }
   command -v awk >/dev/null 2>&1 || { say "失败：找不到 awk，停手不修改任何内容。"; return 1; }
-  command -v settings >/dev/null 2>&1 && refresh_settings || { say "失败：settings list system/global 不可读，停手不修改任何内容。"; return 1; }
+  command -v settings >/dev/null 2>&1 && settings get global settings_preload_feature >/dev/null 2>&1 && settings get system touch_prestart_opt_config >/dev/null 2>&1 || { say "失败：settings 不可读，停手不修改任何内容。"; return 1; }
   SETTINGS_OK_SYSTEM=1; SETTINGS_OK_GLOBAL=1
 }
 
@@ -248,6 +120,7 @@ do_apply() {
   done
   _um=$(umask); umask 077
   [ ! -L "$BASE_DIR" ] && [ ! -L "$BACKUP_DIR" ] && mkdir -p "$BACKUP_DIR" && [ ! -L "$BACKUP_DIR" ] && chmod 700 "$BASE_DIR" "$BACKUP_DIR" 2>/dev/null || { umask "$_um"; say "失败：无法创建备份目录。"; return 1; }
+  backup_provider || say "警告：provider 原始状态备份失败，将不禁用 provider。"
   for _spec in $ALL_SPECS; do
     _ns=${_spec%%:*}; _k=${_spec#*:}
     if [ "$_ns" = "prop" ]; then
@@ -262,22 +135,20 @@ do_apply() {
     item_target "$_ns" "$_k" || { say "失败：未知配置项 $_spec"; _fail=1; break; }
     _tdisp=${TARGET:-空}
     if [ "$_ns" = "prop" ]; then
-      capture_prop "$_k"
+      capture_prop "$_k" || { say "失败：[$_ns] $_k 读取失败。"; _fail=1; break; }
       if [ "$PROP_STATE" = "VALUE" ] && [ "$PROP_VALUE" = "$TARGET" ]; then
-        say "一致补写 [$_ns] $_k -> 目标 [$_tdisp]"
-      else
-        say "差异纠正 [$_ns] $_k（当前: $PROP_STATE）-> 目标 [$_tdisp]"
-        _written="${_written:+$_written }$_spec"
+        say "已一致跳过 [$_ns] $_k"; continue
       fi
+      say "差异纠正 [$_ns] $_k（当前: $PROP_STATE）-> 目标 [$_tdisp]"
+      _written="${_written:+$_written }$_spec"
       set_prop_verified "$_k" "$TARGET" || { say "失败：[$_ns] $_k 写入或读回校验失败。"; _fail=1; break; }
     else
-      settings_lookup "$_ns" "$_k"
+      settings_lookup "$_ns" "$_k" || { say "失败：[$_ns] $_k 读取失败。"; _fail=1; break; }
       if [ "$SET_STATE" = "VALUE" ] && [ "$SET_VALUE" = "$TARGET" ]; then
-        say "一致补写 [$_ns] $_k -> 目标 [$_tdisp]"
-      else
-        say "差异纠正 [$_ns] $_k（当前: $SET_STATE）-> 目标 [$_tdisp]"
-        _written="${_written:+$_written }$_spec"
+        say "已一致跳过 [$_ns] $_k"; continue
       fi
+      say "差异纠正 [$_ns] $_k（当前: $SET_STATE）-> 目标 [$_tdisp]"
+      _written="${_written:+$_written }$_spec"
       put_setting_verified "$_ns" "$_k" "$TARGET" || { say "失败：[$_ns] $_k 写入或读回校验失败。"; _fail=1; break; }
     fi
   done
@@ -293,8 +164,8 @@ do_apply() {
     done
     return 1
   fi
-  pm disable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider >/dev/null 2>&1 || say "警告：禁用 PowerKeeper 配置提供器失败，touch 可能被回写。"
-  say "apply 完成：9 项均已写入并读回校验通过。"
+  disable_provider || say "警告：禁用 PowerKeeper 配置提供器失败，touch 可能被回写。"
+  say "apply 完成：9 项均与目标一致。"
 }
 
 do_restore() {
@@ -313,6 +184,8 @@ do_restore() {
     fi
   done
   [ "$_fail" -eq 0 ] || { say "还原未全部成功，备份已保留。"; return 1; }
+  restore_provider || { say "失败：PowerKeeper 提供器未按备份还原，备份已保留，不要卸载。"; return 1; }
+  say "已按备份还原 PowerKeeper 配置提供器。"
   _rm_fail=0
   for _spec in $ALL_SPECS; do
     _k=${_spec#*:}
@@ -323,8 +196,9 @@ do_restore() {
     say "失败：9 项原值已还原并校验，但删除备份文件失败（请手动清理 $BACKUP_DIR）。"
     return 1
   fi
+  rm -f "$BACKUP_DIR/provider_state" 2>/dev/null
+  if [ -e "$BACKUP_DIR/provider_state" ]; then say "失败：删除 provider 备份失败，请手动清理 $BACKUP_DIR，不要卸载。"; return 1; fi
   rmdir "$BACKUP_DIR" 2>/dev/null || true; rmdir "$BASE_DIR" 2>/dev/null || true
-  pm enable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider >/dev/null 2>&1 && say "已恢复 PowerKeeper 配置提供器。" || say "警告：恢复 PowerKeeper 配置提供器失败，请手动 pm enable。"
   say "原值已全部还原，可以安全卸载"
 }
 

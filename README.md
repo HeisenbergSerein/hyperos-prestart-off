@@ -1,4 +1,4 @@
-# HyperOS 关闭预加载（零常驻安全版 v1.4）
+# HyperOS 关闭预加载（零常驻 v1.5）
 
 作者：HeisenbergSerein | 酷安@郝酷。目标基线：Xiaomi HyperOS 4.0.100.1 / Android 17（SDK 37）；极致省电优先于启动速度。不同 ROM 的键语义可能不同，见诚实声明。
 
@@ -18,7 +18,7 @@ su -c 'sh /data/adb/modules/hyperos_prestart_off/action.sh restore'
 
 ## 这是什么
 
-这是一个面向已 Root（KernelSU / APatch / Magisk，HyperOS 环境）用户的精简模块，用于全关 HyperOS 的应用预加载、预缓存与代码预加载相关开关。
+这是一个面向已 Root（KernelSU / APatch / Magisk，HyperOS 环境）用户的精简模块，用于关闭 HyperOS 的应用预加载、预缓存与代码预加载相关开关。
 
 本模块遵循**零自启动、零后台常驻、零联网**原则，且**不依赖西米露**等任何 Xposed / LSPosed 模块或外部控制 App，纯通过**系统属性层（主路）**与 **Android `settings` 数据库**一次性写入：
 
@@ -226,3 +226,5 @@ settings list global | grep -E '^(0#)?(settings_preload_feature|preload_video_ap
 v1.3：安装/apply 时 pm disable com.miui.powerkeeper/.provider.PowerKeeperConfigureProvider（touch 回写源头，真机实证重启守住，电量/性能无异常）；restore/卸载 pm enable 恢复。修日志属性误报（resetprop -P 读不到 setprop 写的 persist 属性时回退 getprop）；修 apply/安装回滚误删已达标项（只回滚本次实际改动的项）。视频白名单 preload_video_apps_white_list_pkg_name 由 com.android.phone 主进程回写，无可单独禁用的组件（云备份服务/运营商接收器实测均非源头），未堵，如实标注；不碰通话录音。
 
 v1.4：视频白名单 preload_video_apps_white_list_pkg_name 目标值改哨兵占位 org.mitnc.sentinel（真机实证：写入后重启守住，dumpsys pkg:root、default 仍抖音；空串会被 com.android.phone 回写抖音，哨兵语法像包名且未安装，消费者忽略不存在包名）。install/apply 写入哨兵，restore/uninstall 还原备份原值，log 显示等于哨兵值。不碰通话录音。
+
+v1.5：双模型复审修复——WebUI 标题版本修正、宣传表述不过誉；已是目标值跳过补写，settings 单键 get 校验（仅 null 时 list 区分）；provider 原始状态备份、restore 按备份还原且失败不称可安全卸载；属性读取失败与不存在区分；customize/action 共用 common.sh，uninstall 独立且 capture_prop 补 getprop 回退；卸载时 settings 可用则自动还原 3 键。

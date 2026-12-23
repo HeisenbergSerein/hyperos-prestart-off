@@ -1,6 +1,6 @@
 id=hyperos_prestart_off
-name=HyperOS 关闭预加载（零常驻安全版）
-version=v1.4
-versionCode=5
+name=HyperOS 关闭预加载（零常驻）
+version=v1.5
+versionCode=6
 author=HeisenbergSerein | 酷安@郝酷
-description=全关 HyperOS 应用与代码预加载（9 项）；无开机脚本无常驻，WebUI 一键复制脱敏日志（Magisk 降级打印）。
+description=设置 9 项预加载相关配置并禁用 PowerKeeper 配置提供器防回写；无开机脚本无常驻，卸载前先 restore，WebUI 一键复制脱敏日志。
