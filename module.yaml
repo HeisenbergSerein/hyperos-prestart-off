@@ -1,0 +1,13 @@
+schemaVersion: 1
+id: hyperos_prestart_off
+name: HyperOS 关闭预加载（零常驻）
+summary: 关闭 HyperOS 应用预加载、预缓存与代码预加载相关开关，零自启动、零常驻、零联网；卸载前先 restore。
+description: README.md
+license: MITNC
+homepage: https://github.com/HeisenbergSerein/hyperos-prestart-off
+support: https://github.com/HeisenbergSerein/hyperos-prestart-off/issues
+tags: [hyperos, prestart, powersave]
+metamodule: false
+authors:
+  - name: HeisenbergSerein
+    url: https://github.com/HeisenbergSerein
